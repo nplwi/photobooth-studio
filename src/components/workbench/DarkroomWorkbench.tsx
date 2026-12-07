@@ -43,6 +43,7 @@ export function DarkroomWorkbench({
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isRendering, setIsRendering] = useState(false);
+  const [substrateViewMode, setSubstrateViewMode] = useState<'strip' | 'grid'>('strip');
   const [filterViewMode, setFilterViewMode] = useState<'strip' | 'grid'>('strip');
 
   // Drag-and-drop & tap-to-swap state
@@ -223,54 +224,98 @@ export function DarkroomWorkbench({
             </HorizontalScrollStrip>
           </section>
 
-          {/* 2. Paper & Frame Substrate Customizer (Wheel / Drag / Chevron Horizontal Strip) */}
+          {/* 2. Paper & Frame Substrate Customizer (15 Substrates — Strip or Grid) */}
           <section className="pt-4 border-t border-[#D6D1C4] min-w-0">
             <div className="flex items-center justify-between gap-2 mb-2">
               <h2 className="font-mono text-[11px] uppercase tracking-wider font-semibold flex items-center gap-1.5 text-[#181816]">
                 <Palette className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />
                 <span>Paper &amp; Frame Substrate</span>
               </h2>
-              <span className="font-mono text-[10px] text-[#6B675E] shrink-0">
-                {FRAME_STYLES.length} STOCKS
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="font-mono text-[10px] text-[#6B675E]">
+                  {FRAME_STYLES.length} STOCKS
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playSwitchClick();
+                    setSubstrateViewMode((m) => (m === 'strip' ? 'grid' : 'strip'));
+                  }}
+                  title={
+                    substrateViewMode === 'strip'
+                      ? 'Show all 15 substrates in a grid'
+                      : 'Switch to horizontal substrate strip'
+                  }
+                  className="p-1 border border-[#D6D1C4] hover:border-[#181816] bg-[#FAF8F4] text-[#181816] cursor-pointer pointer-events-auto"
+                >
+                  {substrateViewMode === 'strip' ? (
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                  ) : (
+                    <Rows3 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
 
-            <HorizontalScrollStrip ariaLabel="Paper and frame substrates" stepPx={240}>
-              {FRAME_STYLES.map((frame) => {
-                const active = config.frameStyle === frame.id;
-                return (
-                  <button
-                    key={frame.id}
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playSwitchClick();
-                      onUpdateConfig({ frameStyle: frame.id });
-                    }}
-                    className={`btn-tactile shrink-0 w-32 p-2.5 border text-left cursor-pointer transition-colors pointer-events-auto ${
-                      active
-                        ? 'border-[#181816] bg-[#181816] text-[#F5F2EB]'
-                        : 'border-[#D6D1C4] bg-[#FAF8F4] text-[#181816] hover:border-[#181816]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span
-                        className="w-6 h-4 border border-[#8C877D] inline-flex overflow-hidden shrink-0"
-                        style={{ backgroundColor: frame.swatchBg }}
-                      >
-                        <span
-                          className="w-2 h-full ml-auto"
-                          style={{ backgroundColor: frame.swatchAccent }}
-                        />
-                      </span>
-                      {active && <Check className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />}
-                    </div>
-                    <div className="font-semibold text-xs leading-tight">
-                      {frame.name}
-                    </div>
-                  </button>
-                );
-              })}
-            </HorizontalScrollStrip>
+            {substrateViewMode === 'strip' ? (
+              <HorizontalScrollStrip ariaLabel="Paper and frame substrates" stepPx={240}>
+                {FRAME_STYLES.map((frame) => {
+                  const active = config.frameStyle === frame.id;
+                  return (
+                    <button
+                      key={frame.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSwitchClick();
+                        onUpdateConfig({ frameStyle: frame.id });
+                      }}
+                      className={`btn-tactile shrink-0 w-32 p-2.5 border text-left cursor-pointer transition-colors pointer-events-auto ${
+                        active
+                          ? 'border-[#181816] bg-[#181816] text-[#F5F2EB]'
+                          : 'border-[#D6D1C4] bg-[#FAF8F4] text-[#181816] hover:border-[#181816]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <SubstrateSwatch frameId={frame.id} bg={frame.swatchBg} accent={frame.swatchAccent} />
+                        {active && <Check className="w-3.5 h-3.5 text-[#D9381E] shrink-0" />}
+                      </div>
+                      <div className="font-semibold text-xs leading-tight">
+                        {frame.name}
+                      </div>
+                    </button>
+                  );
+                })}
+              </HorizontalScrollStrip>
+            ) : (
+              <div className="grid grid-cols-3 gap-1.5 max-h-56 overflow-y-auto studio-scrollbar pr-1">
+                {FRAME_STYLES.map((frame) => {
+                  const active = config.frameStyle === frame.id;
+                  return (
+                    <button
+                      key={frame.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSwitchClick();
+                        onUpdateConfig({ frameStyle: frame.id });
+                      }}
+                      className={`btn-tactile p-2 border text-left cursor-pointer transition-colors pointer-events-auto min-w-0 ${
+                        active
+                          ? 'border-[#181816] bg-[#181816] text-[#F5F2EB]'
+                          : 'border-[#D6D1C4] bg-[#FAF8F4] text-[#181816] hover:border-[#181816]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <SubstrateSwatch frameId={frame.id} bg={frame.swatchBg} accent={frame.swatchAccent} />
+                        {active && <Check className="w-3 h-3 text-[#D9381E] shrink-0" />}
+                      </div>
+                      <div className="font-semibold text-[11px] leading-tight truncate">
+                        {frame.shortName}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </section>
 
           {/* 3. Post-Capture Color Film Stock (15 Filters — Horizontal Strip + Optional Grid Toggle) */}
@@ -473,7 +518,7 @@ export function DarkroomWorkbench({
             <DoodlePad
               strokes={config.doodleStrokes}
               defaultColor={frameSpec.defaultInkColor}
-              backgroundColor={frameSpec.backgroundHex}
+              backgroundColor={frameSpec.footerSurfaceHex}
               onChangeStrokes={(doodleStrokes) => onUpdateConfig({ doodleStrokes })}
             />
           </section>
@@ -508,5 +553,54 @@ export function DarkroomWorkbench({
         </div>
       </aside>
     </main>
+  );
+}
+
+function SubstrateSwatch({
+  frameId,
+  bg,
+  accent,
+}: {
+  frameId: StripConfig['frameStyle'];
+  bg: string;
+  accent: string;
+}) {
+  let backgroundImage: string | undefined;
+  if (frameId === 'blueprint-cyanotype') {
+    backgroundImage =
+      'linear-gradient(rgba(255,255,255,0.28) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.28) 1px, transparent 1px)';
+  } else if (frameId === 'graph-engineering-pad') {
+    backgroundImage =
+      'linear-gradient(rgba(46,125,91,0.32) 1px, transparent 1px), linear-gradient(90deg, rgba(46,125,91,0.32) 1px, transparent 1px)';
+  } else if (frameId === 'checkerboard-diner') {
+    backgroundImage =
+      'repeating-conic-gradient(#1C1C1C 0% 25%, #F2EFE9 0% 50%)';
+  } else if (frameId === 'gingham-grid') {
+    backgroundImage =
+      'linear-gradient(90deg, rgba(201,74,56,0.28) 50%, transparent 50%), linear-gradient(rgba(201,74,56,0.28) 50%, transparent 50%)';
+  } else if (frameId === 'composition-notebook') {
+    backgroundImage =
+      'radial-gradient(#F4F3EF 20%, transparent 22%), radial-gradient(#F4F3EF 18%, transparent 20%)';
+  }
+
+  return (
+    <span
+      className="w-7 h-4 border border-[#8C877D] inline-flex overflow-hidden shrink-0"
+      style={{
+        backgroundColor: bg,
+        backgroundImage,
+        backgroundSize:
+          frameId === 'checkerboard-diner'
+            ? '6px 6px'
+            : frameId === 'composition-notebook'
+            ? '5px 5px'
+            : '6px 6px',
+      }}
+    >
+      <span
+        className="w-2 h-full ml-auto"
+        style={{ backgroundColor: accent }}
+      />
+    </span>
   );
 }

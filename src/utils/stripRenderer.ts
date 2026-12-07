@@ -158,19 +158,19 @@ function drawCoverImage(
   ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
 }
 
-/** Paint each of the 5 tactile physical frame substrates */
+/** Paint each of the 15 tactile physical frame substrates */
 function paintFrameSubstrate(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  frameStyle: FrameStyleId
+  frameStyle: FrameStyleId,
+  shotCount: number
 ) {
   const spec = FRAME_STYLE_MAP[frameStyle];
   ctx.fillStyle = spec.backgroundHex;
   ctx.fillRect(0, 0, w, h);
 
   if (frameStyle === 'white-matte') {
-    // Subtle cotton paper tooth
     ctx.fillStyle = 'rgba(130, 122, 108, 0.035)';
     for (let i = 0; i < 650; i++) {
       const px = (i * 197) % w;
@@ -178,12 +178,10 @@ function paintFrameSubstrate(
       ctx.fillRect(px, py, 2, 2);
     }
   } else if (frameStyle === 'darkroom-black') {
-    // Subtle matte carbon texture & faint inner hairline frame
     ctx.strokeStyle = 'rgba(245, 242, 235, 0.1)';
     ctx.lineWidth = 2;
     ctx.strokeRect(14, 14, w - 28, h - 28);
   } else if (frameStyle === 'vintage-paper') {
-    // Aged stock gradient + warm corner foxing + delicate paper fold creases
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.1, w * 0.5, h * 0.5, h * 0.72);
     grad.addColorStop(0, 'rgba(255, 248, 232, 0.25)');
     grad.addColorStop(0.75, 'rgba(196, 174, 134, 0.18)');
@@ -191,7 +189,6 @@ function paintFrameSubstrate(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle diagonal paper crease highlights & shadows
     ctx.save();
     ctx.strokeStyle = 'rgba(92, 72, 46, 0.12)';
     ctx.lineWidth = 2;
@@ -213,8 +210,6 @@ function paintFrameSubstrate(
       ctx.stroke();
       ctx.strokeStyle = 'rgba(92, 72, 46, 0.12)';
     }
-
-    // Fine organic fiber flecks
     ctx.fillStyle = 'rgba(104, 82, 54, 0.14)';
     for (let i = 0; i < 420; i++) {
       const fx = (i * 263 + 19) % w;
@@ -223,22 +218,17 @@ function paintFrameSubstrate(
     }
     ctx.restore();
   } else if (frameStyle === 'film-35mm') {
-    // 35mm sprocket holes along left & right edges + amber emulsion edge codes
     ctx.save();
     const holeW = 16;
     const holeH = 24;
     const pitch = 46;
     ctx.fillStyle = '#F5F2EB';
     for (let y = 22; y < h - 24; y += pitch) {
-      // Left sprocket
       roundRectPath(ctx, 11, y, holeW, holeH, 4);
       ctx.fill();
-      // Right sprocket
       roundRectPath(ctx, w - 11 - holeW, y, holeW, holeH, 4);
       ctx.fill();
     }
-
-    // Amber edge markings rotated along side rails
     ctx.fillStyle = '#D98A2B';
     ctx.font = '600 11px "IBM Plex Mono", monospace';
     ctx.textAlign = 'center';
@@ -249,7 +239,6 @@ function paintFrameSubstrate(
       ctx.rotate(-Math.PI / 2);
       ctx.fillText(`KODAK 400TX   ${12 + i}A`, 0, 0);
       ctx.restore();
-
       ctx.save();
       ctx.translate(w - 33, my);
       ctx.rotate(Math.PI / 2);
@@ -258,7 +247,6 @@ function paintFrameSubstrate(
     }
     ctx.restore();
   } else if (frameStyle === 'gingham-grid') {
-    // Woven warm crimson-and-linen gingham pattern
     const cell = 32;
     ctx.fillStyle = 'rgba(201, 74, 56, 0.11)';
     for (let x = 0; x < w; x += cell * 2) {
@@ -267,10 +255,305 @@ function paintFrameSubstrate(
     for (let y = 0; y < h; y += cell * 2) {
       ctx.fillRect(0, y, w, cell);
     }
-    // Crisp white inner photo-card mat backing for the footer area
     ctx.strokeStyle = 'rgba(139, 38, 26, 0.22)';
     ctx.lineWidth = 2;
     ctx.strokeRect(14, 14, w - 28, h - 28);
+  } else if (frameStyle === 'thermal-receipt') {
+    ctx.save();
+    // Subtle thermal roller lines
+    ctx.fillStyle = 'rgba(24, 24, 22, 0.025)';
+    for (let y = 24; y < h - 24; y += 6) {
+      ctx.fillRect(0, y, w, 1);
+    }
+    // Serrated zigzag sawtooth cut edges at top & bottom
+    const toothW = 14;
+    const toothH = 8;
+    ctx.fillStyle = '#D6D1C4';
+    // Top serrated edge
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    for (let x = 0; x <= w; x += toothW) {
+      ctx.lineTo(x + toothW * 0.5, toothH);
+      ctx.lineTo(x + toothW, 0);
+    }
+    ctx.closePath();
+    ctx.fill();
+    // Bottom serrated edge
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let x = 0; x <= w; x += toothW) {
+      ctx.lineTo(x + toothW * 0.5, h - toothH);
+      ctx.lineTo(x + toothW, h);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Dot-matrix monospace receipt header
+    ctx.fillStyle = '#1D1D1B';
+    ctx.font = '600 13px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('ITEM: PHOTO_SESSION_01', 40, 28);
+    ctx.textAlign = 'right';
+    ctx.fillText(`QTY: ${shotCount}X`, w - 40, 28);
+    ctx.restore();
+  } else if (frameStyle === 'blueprint-cyanotype') {
+    ctx.save();
+    // Minor architectural grid
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 20) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += 20) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+    // Major architectural grid
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.17)';
+    ctx.lineWidth = 1.2;
+    for (let x = 0; x < w; x += 80) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += 80) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+    // Outer engineering border & scale markings
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.font = '500 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCALE 1:1 // CYANOTYPE DWG-04', 24, 30);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${w}×${h}MM`, w - 24, 30);
+    ctx.restore();
+  } else if (frameStyle === 'kraft-cardboard') {
+    ctx.save();
+    // Subtle warm vignette
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.1, w * 0.5, h * 0.5, h * 0.72);
+    grad.addColorStop(0, 'rgba(255, 238, 215, 0.1)');
+    grad.addColorStop(1, 'rgba(72, 48, 28, 0.18)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Organic recycled wood-fiber flecks
+    for (let i = 0; i < 950; i++) {
+      const fx = (i * 313 + 29) % w;
+      const fy = (i * 521 + 47) % h;
+      const len = 3 + (i % 7);
+      const ang = ((i * 73) % 360) * (Math.PI / 180);
+      ctx.strokeStyle =
+        i % 3 === 0
+          ? 'rgba(72, 48, 28, 0.22)'
+          : i % 3 === 1
+          ? 'rgba(140, 109, 80, 0.25)'
+          : 'rgba(232, 208, 180, 0.18)';
+      ctx.lineWidth = i % 5 === 0 ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx + Math.cos(ang) * len, fy + Math.sin(ang) * len);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (frameStyle === 'vintage-newsprint') {
+    ctx.save();
+    // Subtle halftone dot texture
+    ctx.fillStyle = 'rgba(40, 36, 30, 0.055)';
+    for (let y = 6; y < h; y += 8) {
+      const offset = (y / 8) % 2 === 0 ? 0 : 4;
+      for (let x = offset; x < w; x += 8) {
+        ctx.fillRect(x, y, 1.5, 1.5);
+      }
+    }
+    // Broadsheet header rule
+    ctx.fillStyle = '#1F1D19';
+    ctx.font = '700 12px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('THE DAILY BOOTH — EDITION NO. 26', w * 0.5, 26);
+    ctx.strokeStyle = '#1F1D19';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(32, 33);
+    ctx.lineTo(w - 32, 33);
+    ctx.stroke();
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(32, 36);
+    ctx.lineTo(w - 32, 36);
+    ctx.stroke();
+    ctx.restore();
+  } else if (frameStyle === 'film-120-medium') {
+    ctx.save();
+    // Warm amber/orange 120mm edge stripes
+    ctx.fillStyle = '#E07A22';
+    ctx.fillRect(6, 0, 3, h);
+    ctx.fillRect(w - 9, 0, 3, h);
+
+    // KODAK PORTRA 400 // SAFETY FILM edge markings
+    ctx.fillStyle = '#E07A22';
+    ctx.font = '600 10px "IBM Plex Mono", monospace';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < 3; i++) {
+      const my = Math.round(((i + 0.5) / 3) * (h - 180)) + 60;
+      ctx.save();
+      ctx.translate(22, my);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText('KODAK PORTRA 400 // SAFETY FILM', 0, 0);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(w - 22, my);
+      ctx.rotate(Math.PI / 2);
+      ctx.fillText('120 MEDIUM FORMAT // 6×4.5', 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  } else if (frameStyle === 'composition-notebook') {
+    ctx.save();
+    // Iconic black & white marbled composition speckles
+    ctx.fillStyle = '#1A1A1A';
+    ctx.fillRect(0, 0, w, h);
+    let seed = 4242;
+    for (let i = 0; i < 3400; i++) {
+      seed = (seed * 1664525 + 1013904223) | 0;
+      const rx = ((seed >>> 16) & 0xffff) / 65535;
+      seed = (seed * 1664525 + 1013904223) | 0;
+      const ry = ((seed >>> 16) & 0xffff) / 65535;
+      const px = rx * w;
+      const py = ry * h;
+      const r1 = 3 + (i % 10);
+      const r2 = 2 + ((i * 3) % 7);
+      ctx.fillStyle = i % 5 === 0 ? '#E4E2DC' : '#F4F3EF';
+      ctx.beginPath();
+      ctx.ellipse(px, py, r1, r2, (i % 6) * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Classic black spine tape down left edge
+    ctx.fillStyle = '#141414';
+    ctx.fillRect(0, 0, 18, h);
+    ctx.restore();
+  } else if (frameStyle === 'botanical-pressed') {
+    ctx.save();
+    // Handmade cotton rag speckles
+    ctx.fillStyle = 'rgba(110, 102, 86, 0.14)';
+    for (let i = 0; i < 500; i++) {
+      const fx = (i * 233 + 17) % w;
+      const fy = (i * 389 + 41) % h;
+      ctx.fillRect(fx, fy, (i % 3) + 1, 1);
+    }
+
+    // Minimalist pressed fern leaves & tiny wildflowers tucked into outer corners
+    const drawFern = (ox: number, oy: number, angle: number, scale: number) => {
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(angle);
+      ctx.scale(scale, scale);
+      ctx.strokeStyle = 'rgba(72, 96, 66, 0.65)';
+      ctx.fillStyle = 'rgba(94, 120, 88, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(10, -45, 4, -95);
+      ctx.stroke();
+      for (let s = 1; s <= 7; s++) {
+        const y = -s * 12;
+        const leafLen = (8 - s) * 2.4;
+        ctx.beginPath();
+        ctx.ellipse(-leafLen * 0.5, y, leafLen * 0.6, 3.2, -0.45, 0, Math.PI * 2);
+        ctx.ellipse(leafLen * 0.5 + 3, y - 3, leafLen * 0.6, 3.2, 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    const drawFlower = (ox: number, oy: number, r: number, petalColor: string) => {
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.fillStyle = petalColor;
+      for (let p = 0; p < 5; p++) {
+        const a = (p / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(a) * r, Math.sin(a) * r, r * 0.72, r * 0.42, a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#C9983A';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawFern(26, 130, 0.42, 0.95);
+    drawFern(w - 24, h * 0.35, -2.6, 0.85);
+    drawFern(24, h - 180, 0.5, 0.8);
+    drawFlower(w - 28, 34, 8, 'rgba(212, 136, 128, 0.72)');
+    drawFlower(28, h - 32, 7, 'rgba(196, 152, 118, 0.72)');
+    drawFlower(w - 26, h - 48, 6.5, 'rgba(138, 162, 184, 0.68)');
+    ctx.restore();
+  } else if (frameStyle === 'checkerboard-diner') {
+    ctx.save();
+    const cell = 24;
+    for (let y = 0; y < h; y += cell) {
+      for (let x = 0; x < w; x += cell) {
+        const isDark = ((x / cell) + (y / cell)) % 2 === 0;
+        ctx.fillStyle = isDark ? '#1C1C1C' : '#F2EFE9';
+        ctx.fillRect(x, y, cell, cell);
+      }
+    }
+    ctx.restore();
+  } else if (frameStyle === 'graph-engineering-pad') {
+    ctx.save();
+    // Fine teal/green millimeter grid lines
+    ctx.strokeStyle = 'rgba(46, 125, 91, 0.22)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 20) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += 20) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+    // Classic double red vertical margin line down left side
+    ctx.strokeStyle = 'rgba(217, 56, 30, 0.45)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(28, 0);
+    ctx.lineTo(28, h);
+    ctx.moveTo(33, 0);
+    ctx.lineTo(33, h);
+    ctx.stroke();
+    ctx.restore();
+  } else if (frameStyle === 'silver-gelatin') {
+    ctx.save();
+    // Subtle silver-halide edge fogging
+    const fogTop = ctx.createLinearGradient(0, 0, 0, 120);
+    fogTop.addColorStop(0, 'rgba(220, 218, 210, 0.12)');
+    fogTop.addColorStop(1, 'rgba(17, 17, 16, 0)');
+    ctx.fillStyle = fogTop;
+    ctx.fillRect(0, 0, w, 120);
+
+    const fogBottom = ctx.createLinearGradient(0, h - 140, 0, h);
+    fogBottom.addColorStop(0, 'rgba(17, 17, 16, 0)');
+    fogBottom.addColorStop(1, 'rgba(210, 208, 200, 0.1)');
+    ctx.fillStyle = fogBottom;
+    ctx.fillRect(0, h - 140, w, 140);
+    ctx.restore();
   }
 }
 
@@ -344,19 +627,35 @@ export async function renderPhotoStripCanvas(
   ctx.scale(scale, scale);
 
   // 1. Substrate / frame background
-  paintFrameSubstrate(ctx, template.canvasWidth, template.canvasHeight, config.frameStyle);
+  paintFrameSubstrate(
+    ctx,
+    template.canvasWidth,
+    template.canvasHeight,
+    config.frameStyle,
+    template.shotCount
+  );
 
   // Offscreen slot filter canvas (reused per slot)
   const slotCanvas = document.createElement('canvas');
   const slotCtx = slotCanvas.getContext('2d', { willReadFrequently: true });
+
+  const isDarkSlotFallback =
+    config.frameStyle === 'darkroom-black' ||
+    config.frameStyle === 'film-35mm' ||
+    config.frameStyle === 'film-120-medium' ||
+    config.frameStyle === 'silver-gelatin' ||
+    config.frameStyle === 'blueprint-cyanotype';
 
   // 2. Render each photo slot
   for (let i = 0; i < template.slots.length; i++) {
     const slot = template.slots[i];
     const shot = shots[i] ?? null;
 
-    // Slight horizontal inset when 35mm sprocket rails are active
-    const insetX = config.frameStyle === 'film-35mm' ? 14 : 0;
+    // Slight horizontal inset when 35mm sprocket rails or 120mm edge markings are active
+    const insetX =
+      config.frameStyle === 'film-35mm' || config.frameStyle === 'film-120-medium'
+        ? 14
+        : 0;
     const sx = slot.x + insetX;
     const sw = slot.width - insetX * 2;
     const sy = slot.y;
@@ -397,10 +696,7 @@ export async function renderPhotoStripCanvas(
       }
     } else {
       // Empty archival frame placeholder
-      ctx.fillStyle =
-        config.frameStyle === 'darkroom-black' || config.frameStyle === 'film-35mm'
-          ? '#1F1E1C'
-          : '#E8E3D8';
+      ctx.fillStyle = isDarkSlotFallback ? '#1F1E1C' : '#E8E3D8';
       ctx.fillRect(sx, sy, sw, sh);
 
       ctx.fillStyle = frameSpec.mutedTextColor;
@@ -409,13 +705,105 @@ export async function renderPhotoStripCanvas(
       ctx.fillText(`FRAME 0${i + 1}`, sx + sw * 0.5, sy + sh * 0.5 + 6);
     }
 
-    // Crisp 1px physical print edge border around each slot
-    ctx.strokeStyle = frameSpec.slotBorderColor;
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(sx, sy, sw, sh);
+    // Per-substrate slot border & registration details
+    if (config.frameStyle === 'vintage-newsprint') {
+      ctx.strokeStyle = '#1F1D19';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(sx - 4, sy - 4, sw + 8, sh + 8);
+    } else if (config.frameStyle === 'checkerboard-diner') {
+      ctx.strokeStyle = '#D9381E';
+      ctx.lineWidth = 3.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+    } else if (config.frameStyle === 'kraft-cardboard') {
+      ctx.strokeStyle = '#705238';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+      ctx.strokeStyle = 'rgba(255, 240, 220, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx + 2, sy + 2, sw - 4, sh - 4);
+    } else if (config.frameStyle === 'silver-gelatin') {
+      // Hand-brushed deckled emulsion border strokes around photo slot
+      ctx.save();
+      ctx.strokeStyle = 'rgba(232, 228, 220, 0.72)';
+      for (let pass = 0; pass < 3; pass++) {
+        ctx.lineWidth = pass === 0 ? 3.5 : 1.5;
+        ctx.beginPath();
+        const pad = pass * 2;
+        const steps = 18;
+        // Top brushed edge
+        for (let s = 0; s <= steps; s++) {
+          const px = sx - pad + (s / steps) * (sw + pad * 2);
+          const jitter = Math.sin((s + i + pass) * 2.7) * 2.5;
+          if (s === 0) ctx.moveTo(px, sy - pad + jitter);
+          else ctx.lineTo(px, sy - pad + jitter);
+        }
+        // Right brushed edge
+        for (let s = 0; s <= steps; s++) {
+          const py = sy - pad + (s / steps) * (sh + pad * 2);
+          const jitter = Math.cos((s + i + pass) * 3.1) * 2.5;
+          ctx.lineTo(sx + sw + pad + jitter, py);
+        }
+        // Bottom brushed edge
+        for (let s = steps; s >= 0; s--) {
+          const px = sx - pad + (s / steps) * (sw + pad * 2);
+          const jitter = Math.sin((s + i * 2 + pass) * 2.3) * 2.5;
+          ctx.lineTo(px, sy + sh + pad + jitter);
+        }
+        // Left brushed edge
+        for (let s = steps; s >= 0; s--) {
+          const py = sy - pad + (s / steps) * (sh + pad * 2);
+          const jitter = Math.cos((s + i * 2 + pass) * 2.9) * 2.5;
+          ctx.lineTo(sx - pad + jitter, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = frameSpec.slotBorderColor;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx, sy, sw, sh);
+    }
+
+    // Blueprint cyanotype corner crosshair (+) registration marks
+    if (config.frameStyle === 'blueprint-cyanotype') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.2;
+      const cs = 7;
+      const corners = [
+        [sx, sy],
+        [sx + sw, sy],
+        [sx, sy + sh],
+        [sx + sw, sy + sh],
+      ];
+      for (const [cx, cy] of corners) {
+        ctx.beginPath();
+        ctx.moveTo(cx - cs, cy);
+        ctx.lineTo(cx + cs, cy);
+        ctx.moveTo(cx, cy - cs);
+        ctx.lineTo(cx, cy + cs);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 120 Medium Format sequential frame numbers + directional arrows
+    if (config.frameStyle === 'film-120-medium') {
+      ctx.save();
+      ctx.fillStyle = '#E07A22';
+      ctx.font = '700 12px "IBM Plex Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`▸ ${i + 1}`, sx + 4, sy - 6);
+      ctx.textAlign = 'right';
+      ctx.fillText(`${i + 1}A`, sx + sw - 4, sy - 6);
+      ctx.restore();
+    }
 
     // Contact sheet film frame numbers (e.g. "01A", "02A"...)
-    if (config.templateId === 'contact-2x3') {
+    if (config.templateId === 'contact-2x3' && config.frameStyle !== 'film-120-medium') {
       ctx.fillStyle = frameSpec.mutedTextColor;
       ctx.font = '600 14px "IBM Plex Mono", monospace';
       ctx.textAlign = 'left';
@@ -427,28 +815,77 @@ export async function renderPhotoStripCanvas(
 
   // 3. Footer imprint, custom event caption, monospace date stamp & film code
   const footer = template.footerRect;
-  const fInset = config.frameStyle === 'film-35mm' ? 14 : 0;
+  const fInset =
+    config.frameStyle === 'film-35mm' || config.frameStyle === 'film-120-medium'
+      ? 14
+      : 0;
   const fx = footer.x + fInset;
   const fw = footer.width - fInset * 2;
 
-  // For gingham, place a clean cream label strip behind footer text so it stays razor legible
+  // Footer surface plaques / boxes for specific substrates
   if (config.frameStyle === 'gingham-grid') {
-    ctx.fillStyle = 'rgba(250, 246, 239, 0.9)';
+    ctx.fillStyle = 'rgba(250, 246, 239, 0.92)';
     ctx.fillRect(fx, footer.y + 8, fw, footer.height - 16);
     ctx.strokeStyle = 'rgba(139, 38, 26, 0.25)';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(fx, footer.y + 8, fw, footer.height - 16);
+  } else if (config.frameStyle === 'composition-notebook') {
+    // Clean white rectangular ruled label box
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(fx, footer.y + 8, fw, footer.height - 16);
+    ctx.strokeStyle = '#1A1A1A';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(fx, footer.y + 8, fw, footer.height - 16);
+    // Horizontal ruled writing lines inside label box
+    ctx.strokeStyle = 'rgba(72, 130, 180, 0.26)';
+    ctx.lineWidth = 1;
+    for (let ly = footer.y + 38; ly < footer.y + footer.height - 32; ly += 24) {
+      ctx.beginPath();
+      ctx.moveTo(fx + 14, ly);
+      ctx.lineTo(fx + fw - 14, ly);
+      ctx.stroke();
+    }
+  } else if (config.frameStyle === 'checkerboard-diner') {
+    // Solid ivory label plaque with bold crimson & black trim
+    ctx.fillStyle = '#F2EFE9';
+    ctx.fillRect(fx, footer.y + 8, fw, footer.height - 16);
+    ctx.strokeStyle = '#1C1C1C';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(fx, footer.y + 8, fw, footer.height - 16);
+    ctx.strokeStyle = '#D9381E';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(fx + 4, footer.y + 12, fw - 8, footer.height - 24);
+  } else if (config.frameStyle === 'kraft-cardboard') {
+    // Distressed dark-ink rubber stamp border box
+    ctx.save();
+    ctx.strokeStyle = 'rgba(36, 25, 17, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([12, 3, 6, 2]);
+    ctx.strokeRect(fx + 4, footer.y + 12, fw - 8, footer.height - 20);
+    ctx.restore();
   }
 
-  // Thin editorial divider rule at top of footer
-  ctx.strokeStyle = frameSpec.slotBorderColor;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(fx, footer.y + 12);
-  ctx.lineTo(fx + fw, footer.y + 12);
-  ctx.stroke();
+  // Thin editorial divider rule at top of footer (or dashed receipt divider)
+  if (config.frameStyle === 'thermal-receipt') {
+    ctx.save();
+    ctx.strokeStyle = '#1D1D1B';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(fx, footer.y + 10);
+    ctx.lineTo(fx + fw, footer.y + 10);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.strokeStyle = frameSpec.slotBorderColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(fx, footer.y + 12);
+    ctx.lineTo(fx + fw, footer.y + 12);
+    ctx.stroke();
+  }
 
-  // Custom event caption (centered or top-left)
+  // Custom event caption (centered)
   const captionText = config.caption.trim();
   if (captionText) {
     ctx.fillStyle = frameSpec.textColor;
@@ -461,7 +898,7 @@ export async function renderPhotoStripCanvas(
   if (config.doodleStrokes.length > 0) {
     ctx.save();
     ctx.beginPath();
-    ctx.rect(fx, footer.y + 14, fw, footer.height - 54);
+    ctx.rect(fx, footer.y + 14, fw, footer.height - 64);
     ctx.clip();
 
     ctx.lineCap = 'round';
@@ -473,7 +910,7 @@ export async function renderPhotoStripCanvas(
       ctx.beginPath();
       stroke.points.forEach((pt, idx) => {
         const px = fx + pt.x * fw;
-        const py = footer.y + 16 + pt.y * (footer.height - 58);
+        const py = footer.y + 16 + pt.y * (footer.height - 66);
         if (idx === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       });
@@ -482,14 +919,34 @@ export async function renderPhotoStripCanvas(
     ctx.restore();
   }
 
+  // Thermal Receipt procedural vertical barcode at the bottom
+  if (config.frameStyle === 'thermal-receipt') {
+    const bcWidth = Math.min(260, fw * 0.56);
+    const bcX = fx + (fw - bcWidth) * 0.5;
+    const bcY = footer.y + footer.height - 76;
+    const bcH = 26;
+    ctx.fillStyle = '#1D1D1B';
+    let curX = bcX;
+    let bIdx = 0;
+    while (curX < bcX + bcWidth) {
+      const barW = ((bIdx * 7 + 3) % 4) + 1;
+      const gapW = ((bIdx * 5 + 2) % 3) + 1.5;
+      if (curX + barW <= bcX + bcWidth) {
+        ctx.fillRect(curX, bcY, barW, bcH);
+      }
+      curX += barW + gapW;
+      bIdx++;
+    }
+  }
+
   // Bottom stamp row: Footer imprint ("PHOTOBOOTH STUDIO") + Date Stamp + Film Code
-  const bottomY = footer.y + footer.height - 22;
+  const bottomY = footer.y + footer.height - 24;
   ctx.fillStyle = frameSpec.textColor;
   ctx.font = '600 17px "IBM Plex Mono", monospace';
   ctx.textAlign = 'left';
   ctx.fillText(
     (config.footerImprint || 'PHOTOBOOTH STUDIO').toUpperCase(),
-    fx + 8,
+    fx + 10,
     bottomY
   );
 
@@ -497,7 +954,7 @@ export async function renderPhotoStripCanvas(
     ctx.fillStyle = frameSpec.mutedTextColor;
     ctx.font = '500 16px "IBM Plex Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(config.dateText, fx + fw - 8, bottomY);
+    ctx.fillText(config.dateText, fx + fw - 10, bottomY);
   }
 
   // Tiny archival film code tag underneath
@@ -510,8 +967,8 @@ export async function renderPhotoStripCanvas(
       : FILM_FILTER_MAP[config.globalFilterId]?.code ?? 'RAW';
   ctx.fillText(
     `${template.filmCode} // ${activeFilterLabel}`,
-    fx + 8,
-    bottomY + 17
+    fx + 10,
+    bottomY + 16
   );
 
   ctx.restore();

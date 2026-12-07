@@ -13,7 +13,17 @@ export type FrameStyleId =
   | 'darkroom-black'
   | 'vintage-paper'
   | 'film-35mm'
-  | 'gingham-grid';
+  | 'gingham-grid'
+  | 'thermal-receipt'
+  | 'blueprint-cyanotype'
+  | 'kraft-cardboard'
+  | 'vintage-newsprint'
+  | 'film-120-medium'
+  | 'composition-notebook'
+  | 'botanical-pressed'
+  | 'checkerboard-diner'
+  | 'graph-engineering-pad'
+  | 'silver-gelatin';
 
 export type FilterId =
   | 'disposable-1998'
