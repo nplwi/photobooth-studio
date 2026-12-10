@@ -1,6 +1,6 @@
 import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
-import type { ArEffectId } from '../types';
-import type { TrackedFace } from './faceTracker';
+import type { ArEffectId, HeadPose3D } from '../types';
+import { extractPoseFromMatrix, type TrackedFace } from './faceTracker';
 
 interface Pt {
   x: number;
@@ -24,10 +24,15 @@ interface FaceMetrics {
   faceWidth: number;
   faceHeight: number;
   roll: number;
-  /** Approximate horizontal yaw (-1..+1) */
+  /** Approximate normalized horizontal yaw (-1..+1) */
   yaw: number;
-  /** Approximate vertical pitch (-1..+1) */
+  /** Approximate normalized vertical pitch (-1..+1) */
   pitch: number;
+  /** 3D yaw in radians */
+  yawRad: number;
+  /** 3D pitch in radians */
+  pitchRad: number;
+  poseSource: 'matrix' | 'heuristic';
   smile: number;
   jawOpen: number;
 }
@@ -115,11 +120,39 @@ function computeMetrics(
     Math.hypot(chin.x - forehead.x, chin.y - forehead.y)
   );
 
-  // Estimate yaw & pitch from nose position relative to eye center and temples
-  const templeMidX = (leftTemple.x + rightTemple.x) * 0.5;
-  const yaw = Math.max(-1, Math.min(1, ((noseTip.x - templeMidX) / (faceWidth * 0.5)) * 1.6));
-  const verticalRatio = (noseTip.y - forehead.y) / Math.max(1, faceHeight);
-  const pitch = Math.max(-1, Math.min(1, (verticalRatio - 0.56) * 4));
+  // 3D Head Pose: prefer MediaPipe facialTransformationMatrixes when available,
+  // with clean fallback to 2D landmark/eye-ratio heuristic
+  const matrixPose =
+    face.pose?.source === 'matrix'
+      ? face.pose
+      : face.transformationMatrix
+      ? extractPoseFromMatrix(face.transformationMatrix)
+      : undefined;
+
+  let yawRad: number;
+  let pitchRad: number;
+  let yaw: number;
+  let pitch: number;
+  let poseSource: 'matrix' | 'heuristic';
+
+  if (matrixPose) {
+    yawRad = mirrored ? -matrixPose.yaw : matrixPose.yaw;
+    pitchRad = matrixPose.pitch;
+    yaw = Math.max(-1, Math.min(1, yawRad / 0.65));
+    pitch = Math.max(-1, Math.min(1, pitchRad / 0.5));
+    poseSource = 'matrix';
+  } else {
+    const templeMidX = (leftTemple.x + rightTemple.x) * 0.5;
+    yaw = Math.max(
+      -1,
+      Math.min(1, ((noseTip.x - templeMidX) / (faceWidth * 0.5)) * 1.6)
+    );
+    const verticalRatio = (noseTip.y - forehead.y) / Math.max(1, faceHeight);
+    pitch = Math.max(-1, Math.min(1, (verticalRatio - 0.56) * 4));
+    yawRad = yaw * 0.65;
+    pitchRad = pitch * 0.5;
+    poseSource = 'heuristic';
+  }
 
   const smile =
     ((face.blendshapes.mouthSmileLeft ?? 0) +
@@ -146,9 +179,55 @@ function computeMetrics(
     roll,
     yaw,
     pitch,
+    yawRad,
+    pitchRad,
+    poseSource,
     smile,
     jawOpen,
   };
+}
+
+/**
+ * Extracts screen-space 3D pose (radians) for telemetry/debugging without requiring an active AR prop.
+ */
+export function getFacePoseSummary(
+  face: TrackedFace,
+  width: number,
+  height: number,
+  mirrored: boolean
+): HeadPose3D {
+  const m = computeMetrics(face, width, height, mirrored);
+  return {
+    yaw: m.yawRad,
+    pitch: m.pitchRad,
+    roll: m.roll,
+    source: m.poseSource,
+  };
+}
+
+function applyHeadPerspective(
+  ctx: CanvasRenderingContext2D,
+  anchorX: number,
+  anchorY: number,
+  m: FaceMetrics,
+  extraRoll = 0
+) {
+  ctx.translate(anchorX, anchorY);
+  ctx.rotate(m.roll + extraRoll);
+  const scaleX = Math.max(0.68, Math.cos(m.yawRad * 0.75));
+  const scaleY = Math.max(0.76, Math.cos(m.pitchRad * 0.6));
+  ctx.scale(scaleX, scaleY);
+}
+
+function applyEyePerspective(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
+  const d = m.eyeDist;
+  const shiftX = m.yaw * d * 0.08;
+  const shiftY = m.pitch * d * 0.09;
+  ctx.translate(m.eyeMid.x + shiftX, m.eyeMid.y + shiftY);
+  ctx.rotate(m.roll);
+  const scaleX = Math.max(0.55, Math.cos(m.yawRad * 0.85));
+  const scaleY = Math.max(0.7, Math.cos(m.pitchRad * 0.7));
+  ctx.scale(scaleX, scaleY);
 }
 
 /**
@@ -228,10 +307,9 @@ function drawPartyHat(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const w = m.faceWidth * 0.72;
   const h = w * 1.18;
   const anchorX = m.forehead.x + m.yaw * m.faceWidth * 0.08;
-  const anchorY = m.forehead.y - m.faceHeight * (0.04 - m.pitch * 0.04);
+  const anchorY = m.forehead.y - m.faceHeight * (0.04 - m.pitch * 0.05);
 
-  ctx.translate(anchorX, anchorY);
-  ctx.rotate(m.roll);
+  applyHeadPerspective(ctx, anchorX, anchorY, m);
 
   // Soft shadow on forehead
   ctx.fillStyle = 'rgba(24, 24, 22, 0.22)';
@@ -319,10 +397,9 @@ function drawVintageBeret(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const w = m.faceWidth * 1.24;
   const h = w * 0.46;
   const anchorX = m.forehead.x + m.faceWidth * 0.07 + m.yaw * m.faceWidth * 0.09;
-  const anchorY = m.forehead.y - m.faceHeight * 0.05;
+  const anchorY = m.forehead.y - m.faceHeight * (0.05 - m.pitch * 0.05);
 
-  ctx.translate(anchorX, anchorY);
-  ctx.rotate(m.roll - 0.14);
+  applyHeadPerspective(ctx, anchorX, anchorY, m, -0.14);
 
   // Subtle shadow under band
   ctx.fillStyle = 'rgba(18, 16, 15, 0.28)';
@@ -381,10 +458,9 @@ function drawCowboyHat(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const w = m.faceWidth * 1.65;
   const h = w * 0.48;
   const anchorX = m.forehead.x + m.yaw * m.faceWidth * 0.1;
-  const anchorY = m.forehead.y - m.faceHeight * 0.06;
+  const anchorY = m.forehead.y - m.faceHeight * (0.06 - m.pitch * 0.05);
 
-  ctx.translate(anchorX, anchorY);
-  ctx.rotate(m.roll);
+  applyHeadPerspective(ctx, anchorX, anchorY, m);
 
   // Back brim
   ctx.fillStyle = '#6E4121';
@@ -448,10 +524,9 @@ function drawCowboyHat(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
 function drawBunnyEars(ctx: CanvasRenderingContext2D, m: FaceMetrics, timeMs: number) {
   const s = m.faceWidth;
   const anchorX = m.forehead.x + m.yaw * s * 0.06;
-  const anchorY = m.forehead.y - m.faceHeight * 0.07;
+  const anchorY = m.forehead.y - m.faceHeight * (0.07 - m.pitch * 0.04);
 
-  ctx.translate(anchorX, anchorY);
-  ctx.rotate(m.roll);
+  applyHeadPerspective(ctx, anchorX, anchorY, m);
 
   // Subtle lively ear sway
   const sway = Math.sin(timeMs * 0.0035) * 0.05;
@@ -517,10 +592,9 @@ function drawBunnyEars(ctx: CanvasRenderingContext2D, m: FaceMetrics, timeMs: nu
 function drawHaloHorns(ctx: CanvasRenderingContext2D, m: FaceMetrics, timeMs: number) {
   const s = m.faceWidth;
   const anchorX = m.forehead.x + m.yaw * s * 0.07;
-  const anchorY = m.forehead.y - m.faceHeight * 0.1;
+  const anchorY = m.forehead.y - m.faceHeight * (0.1 - m.pitch * 0.04);
 
-  ctx.translate(anchorX, anchorY);
-  ctx.rotate(m.roll);
+  applyHeadPerspective(ctx, anchorX, anchorY, m);
 
   // Reactive blend: big smile transitions smoothly from Angel Halo to Crimson Devil Horns!
   const devilFactor = Math.max(0, Math.min(1, (m.smile - 0.32) * 3.0));
@@ -582,8 +656,7 @@ function drawHaloHorns(ctx: CanvasRenderingContext2D, m: FaceMetrics, timeMs: nu
 
 function drawY2kShades(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const d = m.eyeDist;
-  ctx.translate(m.eyeMid.x, m.eyeMid.y);
-  ctx.rotate(m.roll);
+  applyEyePerspective(ctx, m);
 
   const lensW = d * 0.92;
   const lensH = d * 0.44;
@@ -643,8 +716,7 @@ function drawY2kShades(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
 
 function drawPixelGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const d = m.eyeDist;
-  ctx.translate(m.eyeMid.x, m.eyeMid.y);
-  ctx.rotate(m.roll);
+  applyEyePerspective(ctx, m);
 
   // 22x5 classic 8-bit pixel shades grid
   const px = d * 0.105;
@@ -678,8 +750,7 @@ function drawPixelGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
 
 function drawCatEyeGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const d = m.eyeDist;
-  ctx.translate(m.eyeMid.x, m.eyeMid.y);
-  ctx.rotate(m.roll);
+  applyEyePerspective(ctx, m);
 
   const drawWing = (side: -1 | 1) => {
     ctx.save();
@@ -739,8 +810,7 @@ function drawCatEyeGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
 
 function drawRoundWireGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const d = m.eyeDist;
-  ctx.translate(m.eyeMid.x, m.eyeMid.y);
-  ctx.rotate(m.roll);
+  applyEyePerspective(ctx, m);
 
   const r = d * 0.42;
   const cx = d * 0.52;
@@ -785,8 +855,7 @@ function drawRoundWireGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
 
 function drawHeartGlasses(ctx: CanvasRenderingContext2D, m: FaceMetrics) {
   const d = m.eyeDist;
-  ctx.translate(m.eyeMid.x, m.eyeMid.y);
-  ctx.rotate(m.roll);
+  applyEyePerspective(ctx, m);
 
   const drawHeartPath = (cx: number, cy: number, size: number) => {
     ctx.beginPath();

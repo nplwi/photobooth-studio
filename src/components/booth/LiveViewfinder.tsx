@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Camera,
   Check,
   Cpu,
+  Download,
   FlipHorizontal2,
   Grid,
   ImagePlus,
@@ -22,10 +24,14 @@ import type {
   CapturedShot,
   CountdownDuration,
   FilterId,
+  HeadPose3D,
+  SmoothingPreset,
   StripTemplateId,
 } from '../../types';
-import { renderArEffects } from '../../utils/arRenderer';
+import { getFacePoseSummary, renderArEffects } from '../../utils/arRenderer';
+import { cvTelemetry, type TelemetrySummary } from '../../utils/cvTelemetry';
 import { faceTracker, type TrackedFace, type TrackerStatus } from '../../utils/faceTracker';
+import { landmarkSmoother } from '../../utils/landmarkSmoother';
 import { renderSimulatedCameraFrame } from '../../utils/simulatedCamera';
 import { soundEngine } from '../../utils/soundEffects';
 import { renderSingleFilteredPhoto } from '../../utils/stripRenderer';
@@ -89,6 +95,12 @@ export function LiveViewfinder({
   );
   const [faceCount, setFaceCount] = useState(0);
   const [simExpression, setSimExpression] = useState<'auto' | 'smile' | 'surprised'>('auto');
+  const [smoothingPreset, setSmoothingPreset] = useState<SmoothingPreset>('balanced');
+  const [showCvHud, setShowCvHud] = useState(false);
+  const [telemetrySummary, setTelemetrySummary] = useState<TelemetrySummary>(() =>
+    cvTelemetry.getSummary()
+  );
+  const [livePose, setLivePose] = useState<HeadPose3D | null>(null);
 
   // Determine active target slot (either explicitly selected for Retake, or first empty slot)
   const firstEmptySlot = useMemo(() => {
@@ -123,6 +135,11 @@ export function LiveViewfinder({
   mirroredRef.current = mirrored;
   const simExprRef = useRef(simExpression);
   simExprRef.current = simExpression;
+  const smoothingRef = useRef(smoothingPreset);
+  smoothingRef.current = smoothingPreset;
+  const showCvHudRef = useRef(showCvHud);
+  showCvHudRef.current = showCvHud;
+  const videoResRef = useRef('960x720');
 
   // Latest detected faces for capture compositing
   const latestFacesRef = useRef<TrackedFace[]>([]);
@@ -214,10 +231,13 @@ export function LiveViewfinder({
     [useSimulator]
   );
 
-  // 60 FPS Render & AR Tracking Loop + 1.5s Pre-Shutter Motion Buffer
+  // 60 FPS Render & AR Tracking Loop + Temporal Smoothing + CV Telemetry + 1.5s Motion Buffer
   useEffect(() => {
     let rafId = 0;
-    let lastFaceCountReport = 0;
+    let lastUiReport = 0;
+
+    landmarkSmoother.reset();
+    cvTelemetry.reset();
 
     if (!bufferCanvasRef.current) {
       bufferCanvasRef.current = document.createElement('canvas');
@@ -228,7 +248,10 @@ export function LiveViewfinder({
       if (overlay) {
         let w = 960;
         let h = 720;
-        let faces: TrackedFace[] = [];
+        let rawFaces: TrackedFace[] = [];
+        let inferenceMs = 0;
+        let arRenderMs = 0;
+        const shouldTrack = activeArRef.current !== 'none' || showCvHudRef.current;
 
         if (useSimulator) {
           const simCanvas = simCanvasRef.current;
@@ -239,13 +262,15 @@ export function LiveViewfinder({
             }
             const simCtx = simCanvas.getContext('2d');
             if (simCtx) {
-              faces = renderSimulatedCameraFrame(
+              const t0 = performance.now();
+              rawFaces = renderSimulatedCameraFrame(
                 simCtx,
                 simCanvas.width,
                 simCanvas.height,
                 now,
                 simExprRef.current
               );
+              inferenceMs = performance.now() - t0;
             }
             w = simCanvas.width;
             h = simCanvas.height;
@@ -255,37 +280,69 @@ export function LiveViewfinder({
           if (video && video.readyState >= 2 && video.videoWidth > 0) {
             w = video.videoWidth;
             h = video.videoHeight;
-            if (activeArRef.current !== 'none') {
-              faces = faceTracker.detectForVideo(video, now);
+            if (shouldTrack) {
+              const t0 = performance.now();
+              rawFaces = faceTracker.detectForVideo(video, now);
+              inferenceMs = performance.now() - t0;
             }
           }
         }
+
+        videoResRef.current = `${w}x${h}`;
 
         if (overlay.width !== w || overlay.height !== h) {
           overlay.width = w;
           overlay.height = h;
         }
 
+        const effectiveMirrored = useSimulator ? true : mirroredRef.current;
+        const smoothedFaces = landmarkSmoother.smoothFaces(
+          rawFaces,
+          now,
+          smoothingRef.current
+        );
+
         const ctx = overlay.getContext('2d');
         if (ctx) {
           ctx.clearRect(0, 0, w, h);
-          if (activeArRef.current !== 'none' && faces.length > 0) {
+          if (activeArRef.current !== 'none' && smoothedFaces.length > 0) {
+            const tRender0 = performance.now();
             renderArEffects(
               ctx,
-              faces,
+              smoothedFaces,
               activeArRef.current,
               w,
               h,
-              useSimulator ? true : mirroredRef.current,
+              effectiveMirrored,
               now
             );
+            arRenderMs = performance.now() - tRender0;
           }
         }
 
-        latestFacesRef.current = faces;
-        if (now - lastFaceCountReport > 260) {
-          lastFaceCountReport = now;
-          setFaceCount(faces.length);
+        const primaryPose =
+          smoothedFaces.length > 0
+            ? getFacePoseSummary(smoothedFaces[0], w, h, effectiveMirrored)
+            : null;
+
+        if (shouldTrack) {
+          cvTelemetry.recordFrame({
+            nowMs: now,
+            inferenceMs,
+            arRenderMs,
+            faceCount: smoothedFaces.length,
+            poseSource: primaryPose ? primaryPose.source : 'none',
+          });
+        }
+
+        latestFacesRef.current = smoothedFaces;
+        if (now - lastUiReport > 240) {
+          lastUiReport = now;
+          setFaceCount(smoothedFaces.length);
+          if (showCvHudRef.current) {
+            setTelemetrySummary(cvTelemetry.getSummary());
+            setLivePose(primaryPose);
+          }
         }
 
         // Capture a lightweight 1.5s pre-shutter motion buffer frame every 125ms
@@ -547,6 +604,24 @@ export function LiveViewfinder({
               </button>
             )}
 
+            {/* CV Telemetry & Smoothing HUD Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playSwitchClick();
+                setShowCvHud((v) => !v);
+              }}
+              className={`px-2 py-1 border text-[10px] flex items-center gap-1 cursor-pointer ${
+                showCvHud
+                  ? 'border-[#D9381E] bg-[#D9381E] text-[#F5F2EB]'
+                  : 'border-[#2A2927] hover:border-[#5E5B54] bg-[#1D1C1A] text-[#D6D1C4]'
+              }`}
+              title="Toggle CV Telemetry & Smoothing HUD"
+            >
+              <Activity className="w-3 h-3" />
+              <span className="hidden xs:inline">CV</span>
+            </button>
+
             {/* Simulator / Camera Switch */}
             <button
               type="button"
@@ -709,6 +784,150 @@ export function LiveViewfinder({
                       {expr}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {/* Non-Intrusive CV Telemetry & Temporal Smoothing HUD (Top-Right Corner) */}
+              {showCvHud && (
+                <div className="absolute top-3 right-3 z-20 w-64 sm:w-72 bg-[#141412]/92 border border-[#3A3835] text-[#F5F2EB] p-2.5 font-mono text-[10px] space-y-2 shadow-[0_10px_28px_rgba(0,0,0,0.6)]">
+                  <div className="flex items-center justify-between border-b border-[#2A2927] pb-1.5">
+                    <span className="flex items-center gap-1.5 font-semibold text-[#F5F2EB]">
+                      <Activity className="w-3 h-3 text-[#D9381E]" />
+                      CV TELEMETRY
+                    </span>
+                    <span className="text-[#8C877D]">
+                      N={telemetrySummary.sampleCount} · {videoResRef.current}
+                    </span>
+                  </div>
+
+                  {/* Live Performance Metrics */}
+                  <div className="grid grid-cols-3 gap-1.5 text-center">
+                    <div className="bg-[#1C1B19] border border-[#2A2927] p-1">
+                      <div className="text-[9px] text-[#8C877D]">FPS</div>
+                      <div className="font-semibold text-xs text-[#F5F2EB]">
+                        {telemetrySummary.latest?.fps.toFixed(1) ?? '0.0'}
+                      </div>
+                      <div className="text-[8px] text-[#7D786F]">
+                        avg {telemetrySummary.fps.avg.toFixed(1)}
+                      </div>
+                    </div>
+                    <div className="bg-[#1C1B19] border border-[#2A2927] p-1">
+                      <div className="text-[9px] text-[#8C877D]">INFER</div>
+                      <div className="font-semibold text-xs text-[#E0B24C]">
+                        {telemetrySummary.latest?.inferenceMs.toFixed(1) ?? '0.0'}ms
+                      </div>
+                      <div className="text-[8px] text-[#7D786F]">
+                        p95 {telemetrySummary.inferenceMs.p95.toFixed(1)}ms
+                      </div>
+                    </div>
+                    <div className="bg-[#1C1B19] border border-[#2A2927] p-1">
+                      <div className="text-[9px] text-[#8C877D]">RENDER</div>
+                      <div className="font-semibold text-xs text-[#70E4E8]">
+                        {telemetrySummary.latest?.arRenderMs.toFixed(2) ?? '0.00'}ms
+                      </div>
+                      <div className="text-[8px] text-[#7D786F]">
+                        p95 {telemetrySummary.arRenderMs.p95.toFixed(2)}ms
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live 3D Head Pose Readout */}
+                  <div className="bg-[#1C1B19] border border-[#2A2927] px-2 py-1.5 flex items-center justify-between">
+                    <div className="text-[#A8A399]">
+                      {livePose ? (
+                        <span>
+                          Y:{Math.round((livePose.yaw * 180) / Math.PI)}° P:
+                          {Math.round((livePose.pitch * 180) / Math.PI)}° R:
+                          {Math.round((livePose.roll * 180) / Math.PI)}°
+                        </span>
+                      ) : (
+                        <span>NO FACE LOCK</span>
+                      )}
+                    </div>
+                    <span
+                      className={`px-1 py-0.5 text-[8px] uppercase border ${
+                        livePose?.source === 'matrix'
+                          ? 'border-[#4BB543]/50 text-[#4BB543]'
+                          : 'border-[#E0B24C]/50 text-[#E0B24C]'
+                      }`}
+                    >
+                      {livePose ? livePose.source : 'IDLE'}
+                    </span>
+                  </div>
+
+                  {/* One-Euro Temporal Smoothing Preset */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[9px] text-[#8C877D]">SMOOTH:</span>
+                    <div className="flex border border-[#2A2927] flex-1">
+                      {(['off', 'balanced', 'smooth'] as SmoothingPreset[]).map(
+                        (preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playSwitchClick();
+                              setSmoothingPreset(preset);
+                            }}
+                            className={`flex-1 py-0.5 text-[9px] uppercase cursor-pointer ${
+                              smoothingPreset === preset
+                                ? 'bg-[#D9381E] text-[#F5F2EB] font-semibold'
+                                : 'bg-[#1C1B19] text-[#9A958B] hover:text-[#F5F2EB]'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Benchmark Actions: Reset / Export JSON / Export CSV */}
+                  <div className="flex items-center gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSwitchClick();
+                        cvTelemetry.reset();
+                        setTelemetrySummary(cvTelemetry.getSummary());
+                      }}
+                      className="px-2 py-1 border border-[#2A2927] hover:border-[#F5F2EB] bg-[#1C1B19] text-[#A8A399] hover:text-[#F5F2EB] flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>CLR</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSwitchClick();
+                        cvTelemetry.downloadTelemetry('json', {
+                          sourceMode: useSimulator ? 'simulator' : 'camera',
+                          arEffectId: activeArEffectId,
+                          smoothingPreset,
+                          videoResolution: videoResRef.current,
+                        });
+                      }}
+                      className="flex-1 px-2 py-1 border border-[#2A2927] hover:border-[#F5F2EB] bg-[#1C1B19] text-[#D6D1C4] flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-2.5 h-2.5" />
+                      <span>JSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playSwitchClick();
+                        cvTelemetry.downloadTelemetry('csv', {
+                          sourceMode: useSimulator ? 'simulator' : 'camera',
+                          arEffectId: activeArEffectId,
+                          smoothingPreset,
+                          videoResolution: videoResRef.current,
+                        });
+                      }}
+                      className="flex-1 px-2 py-1 border border-[#2A2927] hover:border-[#F5F2EB] bg-[#1C1B19] text-[#D6D1C4] flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Download className="w-2.5 h-2.5" />
+                      <span>CSV</span>
+                    </button>
+                  </div>
                 </div>
               )}
 

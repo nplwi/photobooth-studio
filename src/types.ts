@@ -62,6 +62,19 @@ export type ArEffectId =
 
 export type CountdownDuration = 3 | 5 | 10;
 
+export type SmoothingPreset = 'off' | 'balanced' | 'smooth';
+
+export interface HeadPose3D {
+  /** Horizontal head turn in radians */
+  yaw: number;
+  /** Vertical head tilt in radians */
+  pitch: number;
+  /** In-plane head roll in radians */
+  roll: number;
+  /** Whether pose was derived from MediaPipe 4x4 transformation matrix or 2D landmark heuristics */
+  source: 'matrix' | 'heuristic';
+}
+
 export interface CapturedShot {
   id: string;
   slotIndex: number;
