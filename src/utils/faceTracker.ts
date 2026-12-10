@@ -70,6 +70,9 @@ class FaceTrackerService {
   private lastInferenceDurationMs = 0;
   private isInferring = false;
   private consecutiveErrors = 0;
+  private slowGpuFrames = 0;
+  private inferCanvas: HTMLCanvasElement | null = null;
+  private inferCtx: CanvasRenderingContext2D | null = null;
   private cachedFaces: TrackedFace[] = [];
 
   public getStatus(): TrackerStatus {
@@ -186,13 +189,49 @@ class FaceTrackerService {
     this.isInferring = true;
     const t0 = performance.now();
     try {
+      // Downscale video frame to max 480px wide before MediaPipe upload/inference.
+      // Eliminates 1280x720/1080p desktop texture upload & readPixels stalls while
+      // preserving normalized 0..1 landmark accuracy.
+      const maxInferW = 480;
+      const scale = Math.min(1, maxInferW / video.videoWidth);
+      const iw = Math.max(160, Math.round(video.videoWidth * scale));
+      const ih = Math.max(120, Math.round(video.videoHeight * scale));
+
+      if (!this.inferCanvas) {
+        this.inferCanvas = document.createElement('canvas');
+        this.inferCtx = this.inferCanvas.getContext('2d', { alpha: false });
+      }
+      if (this.inferCanvas.width !== iw || this.inferCanvas.height !== ih) {
+        this.inferCanvas.width = iw;
+        this.inferCanvas.height = ih;
+      }
+
+      let source: TexImageSource = video;
+      if (this.inferCtx) {
+        this.inferCtx.drawImage(video, 0, 0, iw, ih);
+        source = this.inferCanvas;
+      }
+
       const result: FaceLandmarkerResult = this.landmarker.detectForVideo(
-        video,
+        source,
         monoTs
       );
       const elapsed = performance.now() - t0;
       this.lastInferenceDurationMs = elapsed;
       this.consecutiveErrors = 0;
+
+      // If Windows/Desktop GPU delegate stalls >120ms repeatedly, auto-switch to CPU SIMD WASM
+      if (this.activeDelegate === 'GPU') {
+        if (elapsed > 120) {
+          this.slowGpuFrames += 1;
+          if (this.slowGpuFrames >= 3) {
+            this.slowGpuFrames = 0;
+            this.fallbackToCpu();
+          }
+        } else {
+          this.slowGpuFrames = 0;
+        }
+      }
 
       const faces: TrackedFace[] = [];
       const count = result.faceLandmarks?.length ?? 0;
