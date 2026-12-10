@@ -1,9 +1,4 @@
-import {
-  FaceLandmarker,
-  FilesetResolver,
-  type FaceLandmarkerResult,
-  type NormalizedLandmark,
-} from '@mediapipe/tasks-vision';
+import type { NormalizedLandmark } from '@mediapipe/tasks-vision';
 import type { HeadPose3D } from '../types';
 
 export type TrackerStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -17,12 +12,7 @@ export interface TrackedFace {
   pose?: HeadPose3D;
 }
 
-const WASM_CDN =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
-const MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
-
-/** Minimum interval between MediaPipe inferences (~22 FPS cap) to prevent main-thread starvation */
+/** Minimum interval between worker inference dispatches (~22 FPS cap) */
 const MIN_INFERENCE_INTERVAL_MS = 45;
 
 function isMobileDevice(): boolean {
@@ -63,21 +53,23 @@ export function extractPoseFromMatrix(matrix: number[] | Float32Array): HeadPose
   };
 }
 
+interface WorkerFacePayload {
+  landmarks: NormalizedLandmark[];
+  blendshapes: Record<string, number>;
+  transformationMatrix?: number[];
+}
+
 class FaceTrackerService {
-  private landmarker: FaceLandmarker | null = null;
-  private visionResolver: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>> | null = null;
+  private worker: Worker | null = null;
   private status: TrackerStatus = 'idle';
   private initPromise: Promise<boolean> | null = null;
-  private activeDelegate: 'GPU' | 'CPU' = 'GPU';
+  private activeDelegate: 'GPU' | 'CPU' = 'CPU';
   private lastVideoTime = -1;
-  private lastTimestampMs = 0;
-  private lastInferenceAtMs = 0;
-  private lastInferenceDurationMs = 0;
-  private isInferring = false;
-  private consecutiveErrors = 0;
-  private slowGpuFrames = 0;
-  private inferCanvas: HTMLCanvasElement | null = null;
-  private inferCtx: CanvasRenderingContext2D | null = null;
+  private lastDispatchAtMs = 0;
+  private lastInferenceMs = 0;
+  private workerBusy = false;
+  private isCapturingBitmap = false;
+  private hasUnreadResult = false;
   private cachedFaces: TrackedFace[] = [];
 
   public getStatus(): TrackerStatus {
@@ -88,211 +80,153 @@ class FaceTrackerService {
     return this.activeDelegate;
   }
 
-  private async createLandmarker(delegate: 'GPU' | 'CPU'): Promise<FaceLandmarker> {
-    if (!this.visionResolver) {
-      this.visionResolver = await FilesetResolver.forVisionTasks(WASM_CDN);
-    }
-    return FaceLandmarker.createFromOptions(this.visionResolver, {
-      baseOptions: {
-        modelAssetPath: MODEL_URL,
-        delegate,
-      },
-      runningMode: 'VIDEO',
-      numFaces: 4,
-      outputFaceBlendshapes: true,
-      outputFacialTransformationMatrixes: true,
-      minFaceDetectionConfidence: 0.45,
-      minFacePresenceConfidence: 0.45,
-      minTrackingConfidence: 0.45,
-    });
-  }
-
   public async init(): Promise<boolean> {
-    if (this.status === 'ready' && this.landmarker) return true;
+    if (this.status === 'ready' && this.worker) return true;
     if (this.initPromise) return this.initPromise;
 
     this.status = 'loading';
-    this.initPromise = (async () => {
+    this.initPromise = new Promise<boolean>((resolve) => {
       try {
-        // Desktop Chrome/Edge on Windows frequently stalls or deadlocks inside MediaPipe's
-        // WebGL GPU delegate (ANGLE/D3D11 readPixels). Use CPU XNNPACK WASM on desktop for
-        // non-blocking reliability, and try GPU first on mobile devices.
-        const preferGpu = isMobileDevice();
-        if (preferGpu) {
-          try {
-            this.landmarker = await this.createLandmarker('GPU');
-            this.activeDelegate = 'GPU';
-          } catch {
-            this.landmarker = await this.createLandmarker('CPU');
-            this.activeDelegate = 'CPU';
+        const worker = new Worker('/faceWorker.js');
+        this.worker = worker;
+
+        worker.onmessage = (event: MessageEvent) => {
+          const msg = event.data;
+          if (!msg || !msg.type) return;
+
+          if (msg.type === 'ready') {
+            this.activeDelegate = msg.delegate === 'GPU' ? 'GPU' : 'CPU';
+            this.status = 'ready';
+            resolve(true);
+            return;
           }
-        } else {
-          this.landmarker = await this.createLandmarker('CPU');
-          this.activeDelegate = 'CPU';
-        }
-        this.consecutiveErrors = 0;
-        this.status = 'ready';
-        return true;
+
+          if (msg.type === 'error') {
+            console.warn('[FaceTracker] Worker init failed:', msg.message);
+            this.status = 'error';
+            this.initPromise = null;
+            resolve(false);
+            return;
+          }
+
+          if (msg.type === 'result') {
+            this.workerBusy = false;
+            this.lastInferenceMs = Number(msg.inferenceMs ?? 0);
+            const rawFaces = (msg.faces as WorkerFacePayload[]) ?? [];
+            this.cachedFaces = rawFaces.map((f) => ({
+              landmarks: f.landmarks,
+              blendshapes: f.blendshapes,
+              transformationMatrix: f.transformationMatrix,
+              pose: f.transformationMatrix
+                ? extractPoseFromMatrix(f.transformationMatrix)
+                : undefined,
+            }));
+            this.hasUnreadResult = true;
+          }
+        };
+
+        worker.onerror = (err) => {
+          console.warn('[FaceTracker] Worker error:', err);
+          this.workerBusy = false;
+          if (this.status === 'loading') {
+            this.status = 'error';
+            this.initPromise = null;
+            resolve(false);
+          }
+        };
+
+        worker.postMessage({
+          type: 'init',
+          preferGpu: isMobileDevice(),
+        });
       } catch (err) {
-        console.warn('[FaceTracker] MediaPipe FaceLandmarker init failed:', err);
+        console.warn('[FaceTracker] Failed to spawn worker:', err);
         this.status = 'error';
         this.initPromise = null;
-        return false;
+        resolve(false);
       }
-    })();
+    });
 
     return this.initPromise;
   }
 
-  private fallbackToCpu() {
-    if (this.activeDelegate === 'CPU') return;
-    this.activeDelegate = 'CPU';
-    this.status = 'loading';
-    this.landmarker?.close();
-    this.landmarker = null;
-    this.initPromise = this.createLandmarker('CPU')
-      .then((lm) => {
-        this.landmarker = lm;
-        this.consecutiveErrors = 0;
-        this.status = 'ready';
-        return true;
-      })
-      .catch(() => {
-        this.status = 'error';
-        return false;
-      });
-  }
-
+  /**
+   * Non-blocking: immediately returns the latest detected faces from the Web Worker
+   * and asynchronously dispatches a resized 480px ImageBitmap when the worker is idle.
+   */
   public detectForVideo(
     video: HTMLVideoElement,
     timestampMs: number
   ): { faces: TrackedFace[]; ranInference: boolean; inferenceMs: number } {
+    const ranInference = this.hasUnreadResult;
+    const inferenceMs = ranInference ? this.lastInferenceMs : 0;
+    if (ranInference) {
+      this.hasUnreadResult = false;
+    }
+
     if (
       this.status !== 'ready' ||
-      !this.landmarker ||
-      this.isInferring ||
+      !this.worker ||
+      this.workerBusy ||
+      this.isCapturingBitmap ||
       video.readyState < 2 ||
       video.videoWidth === 0 ||
       video.videoHeight === 0
     ) {
-      return { faces: this.cachedFaces, ranInference: false, inferenceMs: 0 };
+      return { faces: this.cachedFaces, ranInference, inferenceMs };
     }
 
-    // Adaptive cooldown: cap inference at ~22 FPS and back off if inference is slow
-    // so desktop main thread always has idle time for UI events and rendering.
     const requiredInterval = Math.max(
       MIN_INFERENCE_INTERVAL_MS,
-      this.lastInferenceDurationMs * 1.6
+      this.lastInferenceMs * 1.25
     );
-    if (timestampMs - this.lastInferenceAtMs < requiredInterval) {
-      return { faces: this.cachedFaces, ranInference: false, inferenceMs: 0 };
+    if (timestampMs - this.lastDispatchAtMs < requiredInterval) {
+      return { faces: this.cachedFaces, ranInference, inferenceMs };
     }
 
     if (video.currentTime === this.lastVideoTime) {
-      return { faces: this.cachedFaces, ranInference: false, inferenceMs: 0 };
+      return { faces: this.cachedFaces, ranInference, inferenceMs };
     }
     this.lastVideoTime = video.currentTime;
+    this.lastDispatchAtMs = timestampMs;
+    this.isCapturingBitmap = true;
 
-    // MediaPipe requires strictly monotonically increasing integer timestamps
-    const intTs = Math.round(timestampMs);
-    const monoTs = intTs > this.lastTimestampMs ? intTs : this.lastTimestampMs + 1;
-    this.lastTimestampMs = monoTs;
-    this.lastInferenceAtMs = timestampMs;
+    const maxInferW = 480;
+    const scale = Math.min(1, maxInferW / video.videoWidth);
+    const iw = Math.max(160, Math.round(video.videoWidth * scale));
+    const ih = Math.max(120, Math.round(video.videoHeight * scale));
 
-    this.isInferring = true;
-    const t0 = performance.now();
-    try {
-      // Downscale video frame to max 480px wide before MediaPipe upload/inference.
-      // Eliminates 1280x720/1080p desktop texture upload & readPixels stalls while
-      // preserving normalized 0..1 landmark accuracy.
-      const maxInferW = 480;
-      const scale = Math.min(1, maxInferW / video.videoWidth);
-      const iw = Math.max(160, Math.round(video.videoWidth * scale));
-      const ih = Math.max(120, Math.round(video.videoHeight * scale));
-
-      if (!this.inferCanvas) {
-        this.inferCanvas = document.createElement('canvas');
-        this.inferCtx = this.inferCanvas.getContext('2d', { alpha: false });
-      }
-      if (this.inferCanvas.width !== iw || this.inferCanvas.height !== ih) {
-        this.inferCanvas.width = iw;
-        this.inferCanvas.height = ih;
-      }
-
-      let source: TexImageSource = video;
-      if (this.inferCtx) {
-        this.inferCtx.drawImage(video, 0, 0, iw, ih);
-        source = this.inferCanvas;
-      }
-
-      const result: FaceLandmarkerResult = this.landmarker.detectForVideo(
-        source,
-        monoTs
-      );
-      const elapsed = performance.now() - t0;
-      this.lastInferenceDurationMs = elapsed;
-      this.consecutiveErrors = 0;
-
-      // If Windows/Desktop GPU delegate stalls >120ms repeatedly, auto-switch to CPU SIMD WASM
-      if (this.activeDelegate === 'GPU') {
-        if (elapsed > 120) {
-          this.slowGpuFrames += 1;
-          if (this.slowGpuFrames >= 3) {
-            this.slowGpuFrames = 0;
-            this.fallbackToCpu();
-          }
-        } else {
-          this.slowGpuFrames = 0;
+    createImageBitmap(video, {
+      resizeWidth: iw,
+      resizeHeight: ih,
+      resizeQuality: 'low',
+    })
+      .then((bitmap) => {
+        if (!this.worker || this.status !== 'ready') {
+          bitmap.close();
+          return;
         }
-      }
+        this.workerBusy = true;
+        this.worker.postMessage(
+          { type: 'detect', bitmap, timestampMs },
+          [bitmap]
+        );
+      })
+      .catch(() => {
+        // Ignore transient video frame decode errors
+      })
+      .finally(() => {
+        this.isCapturingBitmap = false;
+      });
 
-      const faces: TrackedFace[] = [];
-      const count = result.faceLandmarks?.length ?? 0;
-
-      for (let i = 0; i < count; i++) {
-        const landmarks = result.faceLandmarks[i];
-        const blendshapes: Record<string, number> = {};
-        const cats = result.faceBlendshapes?.[i]?.categories;
-        if (cats) {
-          for (let j = 0; j < cats.length; j++) {
-            blendshapes[cats[j].categoryName] = cats[j].score;
-          }
-        }
-
-        const rawMatrix = result.facialTransformationMatrixes?.[i]?.data;
-        const transformationMatrix = rawMatrix ? Array.from(rawMatrix) : undefined;
-        const pose = transformationMatrix
-          ? extractPoseFromMatrix(transformationMatrix)
-          : undefined;
-
-        faces.push({
-          landmarks,
-          blendshapes,
-          transformationMatrix,
-          pose,
-        });
-      }
-      this.cachedFaces = faces;
-      return { faces, ranInference: true, inferenceMs: elapsed };
-    } catch {
-      this.consecutiveErrors += 1;
-      if (this.consecutiveErrors >= 3 && this.activeDelegate === 'GPU') {
-        this.fallbackToCpu();
-      }
-      return {
-        faces: this.cachedFaces,
-        ranInference: false,
-        inferenceMs: performance.now() - t0,
-      };
-    } finally {
-      this.isInferring = false;
-    }
+    return { faces: this.cachedFaces, ranInference, inferenceMs };
   }
 
   public resetCache() {
     this.lastVideoTime = -1;
-    this.lastInferenceAtMs = 0;
-    this.lastInferenceDurationMs = 0;
+    this.lastDispatchAtMs = 0;
+    this.workerBusy = false;
+    this.hasUnreadResult = false;
     this.cachedFaces = [];
   }
 }
