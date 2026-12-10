@@ -22,8 +22,13 @@ const WASM_CDN =
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
-/** Minimum interval between MediaPipe inferences (~28 FPS cap) to prevent main-thread starvation */
-const MIN_INFERENCE_INTERVAL_MS = 35;
+/** Minimum interval between MediaPipe inferences (~22 FPS cap) to prevent main-thread starvation */
+const MIN_INFERENCE_INTERVAL_MS = 45;
+
+function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
 
 function clampUnit(v: number): number {
   return v < -1 ? -1 : v > 1 ? 1 : v;
@@ -109,11 +114,19 @@ class FaceTrackerService {
     this.status = 'loading';
     this.initPromise = (async () => {
       try {
-        try {
-          this.landmarker = await this.createLandmarker('GPU');
-          this.activeDelegate = 'GPU';
-        } catch {
-          // Graceful CPU fallback when WebGL GPU delegate isn't available
+        // Desktop Chrome/Edge on Windows frequently stalls or deadlocks inside MediaPipe's
+        // WebGL GPU delegate (ANGLE/D3D11 readPixels). Use CPU XNNPACK WASM on desktop for
+        // non-blocking reliability, and try GPU first on mobile devices.
+        const preferGpu = isMobileDevice();
+        if (preferGpu) {
+          try {
+            this.landmarker = await this.createLandmarker('GPU');
+            this.activeDelegate = 'GPU';
+          } catch {
+            this.landmarker = await this.createLandmarker('CPU');
+            this.activeDelegate = 'CPU';
+          }
+        } else {
           this.landmarker = await this.createLandmarker('CPU');
           this.activeDelegate = 'CPU';
         }
@@ -165,11 +178,11 @@ class FaceTrackerService {
       return { faces: this.cachedFaces, ranInference: false, inferenceMs: 0 };
     }
 
-    // Adaptive cooldown: cap inference at ~28 FPS and back off if inference is slow
+    // Adaptive cooldown: cap inference at ~22 FPS and back off if inference is slow
     // so desktop main thread always has idle time for UI events and rendering.
     const requiredInterval = Math.max(
       MIN_INFERENCE_INTERVAL_MS,
-      this.lastInferenceDurationMs * 1.4
+      this.lastInferenceDurationMs * 1.6
     );
     if (timestampMs - this.lastInferenceAtMs < requiredInterval) {
       return { faces: this.cachedFaces, ranInference: false, inferenceMs: 0 };
