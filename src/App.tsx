@@ -86,8 +86,9 @@ export function App() {
       const media = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: { ideal: 1280 },
-          height: { ideal: 960 },
+          width: { ideal: 960, max: 1280 },
+          height: { ideal: 720, max: 720 },
+          frameRate: { ideal: 30, max: 30 },
         },
         audio: false,
       });

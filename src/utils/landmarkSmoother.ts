@@ -69,23 +69,27 @@ interface FaceFilterBank {
   lastAnchorX: number;
   lastAnchorY: number;
   landmarks: Array<{ x: OneEuroFilter; y: OneEuroFilter; z: OneEuroFilter }>;
+  smoothedLandmarks: NormalizedLandmark[];
   pose: { yaw: OneEuroFilter; pitch: OneEuroFilter; roll: OneEuroFilter };
   blendshapes: Record<string, OneEuroFilter>;
 }
 
 function createFaceFilterBank(landmarkCount: number): FaceFilterBank {
   const landmarks: FaceFilterBank['landmarks'] = new Array(landmarkCount);
+  const smoothedLandmarks: NormalizedLandmark[] = new Array(landmarkCount);
   for (let i = 0; i < landmarkCount; i++) {
     landmarks[i] = {
       x: new OneEuroFilter(),
       y: new OneEuroFilter(),
       z: new OneEuroFilter(),
     };
+    smoothedLandmarks[i] = { x: 0, y: 0, z: 0, visibility: 1 };
   }
   return {
     lastAnchorX: -1,
     lastAnchorY: -1,
     landmarks,
+    smoothedLandmarks,
     pose: {
       yaw: new OneEuroFilter(),
       pitch: new OneEuroFilter(),
@@ -154,16 +158,15 @@ export class FaceLandmarkSmoother {
       bank.lastAnchorX = anchor.x;
       bank.lastAnchorY = anchor.y;
 
-      const smoothedLandmarks: NormalizedLandmark[] = new Array(lm.length);
+      const smoothedLandmarks = bank.smoothedLandmarks;
       for (let i = 0; i < lm.length; i++) {
         const p = lm[i];
         const f = bank.landmarks[i];
-        smoothedLandmarks[i] = {
-          x: f.x.filter(p.x, timestampMs, lmCfg),
-          y: f.y.filter(p.y, timestampMs, lmCfg),
-          z: f.z.filter(p.z ?? 0, timestampMs, lmCfg),
-          visibility: p.visibility,
-        };
+        const out = smoothedLandmarks[i];
+        out.x = f.x.filter(p.x, timestampMs, lmCfg);
+        out.y = f.y.filter(p.y, timestampMs, lmCfg);
+        out.z = f.z.filter(p.z ?? 0, timestampMs, lmCfg);
+        out.visibility = p.visibility;
       }
 
       let smoothedPose: HeadPose3D | undefined = face.pose;

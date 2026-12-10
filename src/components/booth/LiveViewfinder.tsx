@@ -139,6 +139,9 @@ export function LiveViewfinder({
   smoothingRef.current = smoothingPreset;
   const showCvHudRef = useRef(showCvHud);
   showCvHudRef.current = showCvHud;
+  const isSequenceRunningRef = useRef(isSequenceRunning);
+  isSequenceRunningRef.current = isSequenceRunning;
+  const isEncodingBufferRef = useRef(false);
   const videoResRef = useRef('960x720');
 
   // Latest detected faces for capture compositing
@@ -231,19 +234,34 @@ export function LiveViewfinder({
     [useSimulator]
   );
 
-  // 60 FPS Render & AR Tracking Loop + Temporal Smoothing + CV Telemetry + 1.5s Motion Buffer
+  // 60 FPS Render & Paced AR Tracking Loop + Temporal Smoothing + CV Telemetry + Async Countdown Motion Buffer
   useEffect(() => {
     let rafId = 0;
     let lastUiReport = 0;
+    let disposed = false;
 
     landmarkSmoother.reset();
     cvTelemetry.reset();
+    faceTracker.resetCache();
 
     if (!bufferCanvasRef.current) {
       bufferCanvasRef.current = document.createElement('canvas');
     }
 
+    const overlayEl = overlayCanvasRef.current;
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      faceTracker.resetCache();
+      landmarkSmoother.reset();
+    };
+    overlayEl?.addEventListener('webglcontextlost', handleContextLost);
+
+    let cachedOverlayCtx: CanvasRenderingContext2D | null = null;
+    let cachedSimCtx: CanvasRenderingContext2D | null = null;
+
     const tick = (now: number) => {
+      if (disposed) return;
+
       const overlay = overlayCanvasRef.current;
       if (overlay) {
         let w = 960;
@@ -251,6 +269,7 @@ export function LiveViewfinder({
         let rawFaces: TrackedFace[] = [];
         let inferenceMs = 0;
         let arRenderMs = 0;
+        let hasFreshDetections = false;
         const shouldTrack = activeArRef.current !== 'none' || showCvHudRef.current;
 
         if (useSimulator) {
@@ -259,18 +278,22 @@ export function LiveViewfinder({
             if (simCanvas.width !== 960 || simCanvas.height !== 720) {
               simCanvas.width = 960;
               simCanvas.height = 720;
+              cachedSimCtx = null;
             }
-            const simCtx = simCanvas.getContext('2d');
-            if (simCtx) {
+            if (!cachedSimCtx) {
+              cachedSimCtx = simCanvas.getContext('2d');
+            }
+            if (cachedSimCtx) {
               const t0 = performance.now();
               rawFaces = renderSimulatedCameraFrame(
-                simCtx,
+                cachedSimCtx,
                 simCanvas.width,
                 simCanvas.height,
                 now,
                 simExprRef.current
               );
               inferenceMs = performance.now() - t0;
+              hasFreshDetections = true;
             }
             w = simCanvas.width;
             h = simCanvas.height;
@@ -281,42 +304,56 @@ export function LiveViewfinder({
             w = video.videoWidth;
             h = video.videoHeight;
             if (shouldTrack) {
-              const t0 = performance.now();
-              rawFaces = faceTracker.detectForVideo(video, now);
-              inferenceMs = performance.now() - t0;
+              const res = faceTracker.detectForVideo(video, now);
+              rawFaces = res.faces;
+              hasFreshDetections = res.ranInference;
+              inferenceMs = res.inferenceMs;
             }
           }
         }
 
-        videoResRef.current = `${w}x${h}`;
+        const nextRes = `${w}x${h}`;
+        if (videoResRef.current !== nextRes) {
+          videoResRef.current = nextRes;
+        }
 
         if (overlay.width !== w || overlay.height !== h) {
           overlay.width = w;
           overlay.height = h;
+          cachedOverlayCtx = null;
+        }
+        if (!cachedOverlayCtx) {
+          cachedOverlayCtx = overlay.getContext('2d');
         }
 
         const effectiveMirrored = useSimulator ? true : mirroredRef.current;
-        const smoothedFaces = landmarkSmoother.smoothFaces(
-          rawFaces,
-          now,
-          smoothingRef.current
-        );
+        const smoothedFaces = hasFreshDetections
+          ? landmarkSmoother.smoothFaces(rawFaces, now, smoothingRef.current)
+          : latestFacesRef.current;
 
-        const ctx = overlay.getContext('2d');
-        if (ctx) {
-          ctx.clearRect(0, 0, w, h);
-          if (activeArRef.current !== 'none' && smoothedFaces.length > 0) {
-            const tRender0 = performance.now();
-            renderArEffects(
-              ctx,
-              smoothedFaces,
-              activeArRef.current,
-              w,
-              h,
-              effectiveMirrored,
-              now
-            );
-            arRenderMs = performance.now() - tRender0;
+        if (cachedOverlayCtx) {
+          if (activeArRef.current === 'none') {
+            cachedOverlayCtx.clearRect(0, 0, w, h);
+          } else if (
+            hasFreshDetections ||
+            activeArRef.current === 'bunny-ears' ||
+            activeArRef.current === 'halo-horns' ||
+            activeArRef.current === 'comic-reactive'
+          ) {
+            cachedOverlayCtx.clearRect(0, 0, w, h);
+            if (smoothedFaces.length > 0) {
+              const tRender0 = performance.now();
+              renderArEffects(
+                cachedOverlayCtx,
+                smoothedFaces,
+                activeArRef.current,
+                w,
+                h,
+                effectiveMirrored,
+                now
+              );
+              arRenderMs = performance.now() - tRender0;
+            }
           }
         }
 
@@ -325,7 +362,7 @@ export function LiveViewfinder({
             ? getFacePoseSummary(smoothedFaces[0], w, h, effectiveMirrored)
             : null;
 
-        if (shouldTrack) {
+        if (shouldTrack && (hasFreshDetections || arRenderMs > 0)) {
           cvTelemetry.recordFrame({
             nowMs: now,
             inferenceMs,
@@ -336,7 +373,7 @@ export function LiveViewfinder({
         }
 
         latestFacesRef.current = smoothedFaces;
-        if (now - lastUiReport > 240) {
+        if (now - lastUiReport > 280) {
           lastUiReport = now;
           setFaceCount(smoothedFaces.length);
           if (showCvHudRef.current) {
@@ -345,24 +382,55 @@ export function LiveViewfinder({
           }
         }
 
-        // Capture a lightweight 1.5s pre-shutter motion buffer frame every 125ms
-        if (now - lastBufferCaptureRef.current >= 125 && bufferCanvasRef.current) {
+        // Async motion-buffer capture ONLY while countdown sequence is active (zero idle readbacks)
+        if (
+          isSequenceRunningRef.current &&
+          !isEncodingBufferRef.current &&
+          now - lastBufferCaptureRef.current >= 150 &&
+          bufferCanvasRef.current
+        ) {
           lastBufferCaptureRef.current = now;
-          const ok = compositeCurrentFrame(bufferCanvasRef.current, 380);
+          const ok = compositeCurrentFrame(bufferCanvasRef.current, 320);
           if (ok) {
-            const frameUrl = bufferCanvasRef.current.toDataURL('image/jpeg', 0.72);
-            const buf = motionBufferRef.current;
-            buf.push(frameUrl);
-            if (buf.length > 12) buf.shift();
+            isEncodingBufferRef.current = true;
+            bufferCanvasRef.current.toBlob(
+              (blob) => {
+                if (!blob || disposed) {
+                  isEncodingBufferRef.current = false;
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                  if (!disposed && typeof reader.result === 'string') {
+                    const buf = motionBufferRef.current;
+                    buf.push(reader.result);
+                    if (buf.length > 10) buf.shift();
+                  }
+                  isEncodingBufferRef.current = false;
+                };
+                reader.onerror = () => {
+                  isEncodingBufferRef.current = false;
+                };
+                reader.readAsDataURL(blob);
+              },
+              'image/jpeg',
+              0.68
+            );
           }
         }
       }
 
-      rafId = requestAnimationFrame(tick);
+      if (!disposed) {
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      overlayEl?.removeEventListener('webglcontextlost', handleContextLost);
+    };
   }, [useSimulator, compositeCurrentFrame]);
 
   // Cleanup any running countdown on unmount
@@ -451,6 +519,7 @@ export function LiveViewfinder({
     if (isSequenceRunning) {
       // Cancel active countdown
       sequenceAbortRef.current = true;
+      isSequenceRunningRef.current = false;
       if (countdownTimerRef.current) window.clearTimeout(countdownTimerRef.current);
       setIsSequenceRunning(false);
       setCountdownValue(null);
@@ -459,6 +528,8 @@ export function LiveViewfinder({
     }
 
     sequenceAbortRef.current = false;
+    isSequenceRunningRef.current = true;
+    motionBufferRef.current = [];
     setIsSequenceRunning(true);
 
     // If user explicitly selected a slot to retake, OR Per-Shot Effect Mode is ON, OR Auto-Sequence is OFF -> shoot 1 frame
